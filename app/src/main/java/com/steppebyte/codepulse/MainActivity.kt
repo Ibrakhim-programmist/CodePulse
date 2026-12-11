@@ -1,0 +1,53 @@
+package com.steppebyte.codepulse
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.steppebyte.codepulse.ui.auth.AuthScreen
+import com.steppebyte.codepulse.ui.auth.AuthViewModel
+import com.steppebyte.codepulse.ui.main.MainAppScreen
+import com.steppebyte.codepulse.ui.theme.CodePulseTheme
+import io.github.jan.supabase.auth.status.SessionStatus
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            CodePulseTheme {
+                val authViewModel: AuthViewModel = viewModel()
+                val sessionStatus by authViewModel.sessionStatus.collectAsState()
+
+                when (sessionStatus) {
+                    is SessionStatus.Initializing -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is SessionStatus.Authenticated -> {
+                        MainAppScreen(onSignOut = { authViewModel.signOut() })
+                    }
+
+                    else -> {
+                        AuthScreen(viewModel = authViewModel)
+                    }
+                }
+            }
+        }
+    }
+}

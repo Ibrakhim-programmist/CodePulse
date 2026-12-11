@@ -1,0 +1,20 @@
+package com.steppebyte.codepulse.data.remote
+
+import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.createSupabaseClient
+import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.storage.Storage
+
+object SupabaseClient {
+    private const val SUPABASE_URL = "https://ivdljqzajalbuvfzuyrr.supabase.co"
+    private const val SUPABASE_ANON_KEY = "sb_publishable_KLCDhmj_w_Aa0JqDszccLQ_AeKfdDTP"
+
+    val client = createSupabaseClient(
+        supabaseUrl = SUPABASE_URL,
+        supabaseKey = SUPABASE_ANON_KEY
+    ) {
+        install(Auth)
+        install(Postgrest)
+        install(Storage)
+    }
+}
