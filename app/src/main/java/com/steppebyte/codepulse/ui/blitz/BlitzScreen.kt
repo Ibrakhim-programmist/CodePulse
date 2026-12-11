@@ -41,10 +41,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 @Composable
 fun BlitzScreen(
+    userId: String,
     currentUserXp: Int,
     onXpUpdated: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    blitzViewModel: BlitzViewModel = viewModel()
+    blitzViewModel: BlitzViewModel = viewModel(key = "blitz_$userId")
 ) {
     val state by blitzViewModel.uiState.collectAsState()
 

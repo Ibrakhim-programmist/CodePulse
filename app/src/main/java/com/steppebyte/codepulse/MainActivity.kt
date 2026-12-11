@@ -29,7 +29,7 @@ class MainActivity : ComponentActivity() {
                 val authViewModel: AuthViewModel = viewModel()
                 val sessionStatus by authViewModel.sessionStatus.collectAsState()
 
-                when (sessionStatus) {
+                when (val status = sessionStatus) {
                     is SessionStatus.Initializing -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -40,7 +40,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is SessionStatus.Authenticated -> {
-                        MainAppScreen(onSignOut = { authViewModel.signOut() })
+                        val userId = status.session.user?.id ?: "default"
+                        MainAppScreen(
+                            userId = userId,
+                            onSignOut = { authViewModel.signOut() }
+                        )
                     }
 
                     else -> {

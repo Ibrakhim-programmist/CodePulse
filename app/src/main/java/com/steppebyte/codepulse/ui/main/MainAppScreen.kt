@@ -32,8 +32,9 @@ import com.steppebyte.codepulse.ui.screens.AboutScreen
 
 @Composable
 fun MainAppScreen(
+    userId: String,
     onSignOut: () -> Unit,
-    learningViewModel: LearningViewModel = viewModel()
+    learningViewModel: LearningViewModel = viewModel(key = "learning_$userId")
 ) {
     val state by learningViewModel.uiState.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -93,6 +94,7 @@ fun MainAppScreen(
             )
 
             1 -> BlitzScreen(
+                userId = userId,
                 currentUserXp = state.profile?.xp ?: 0,
                 onXpUpdated = { learningViewModel.updateProfileXp(it) },
                 modifier = Modifier.padding(innerPadding)
