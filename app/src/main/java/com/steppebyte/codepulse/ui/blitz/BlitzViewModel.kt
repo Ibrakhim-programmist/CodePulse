@@ -25,7 +25,9 @@ data class BlitzUiState(
     val currentIndex: Int = 0,
     val score: Int = 0,
     val streak: Int = 0,
+    val bestStreak: Int = 0,
     val earnedXp: Int = 0,
+    val isSavingResult: Boolean = false,
     val lastAnswerCorrect: Boolean? = null,
     val errorMessage: String? = null
 )
@@ -40,6 +42,8 @@ class BlitzViewModel(
     private var timerJob: Job? = null
 
     fun startBlitz(currentUserXp: Int, onXpUpdated: (Int) -> Unit) {
+        if (_uiState.value.isLoading || _uiState.value.phase == BlitzPhase.PLAYING) return
+
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
@@ -51,25 +55,24 @@ class BlitzViewModel(
                     return@launch
                 }
 
-                _uiState.update {
-                    BlitzUiState(
-                        phase = BlitzPhase.PLAYING,
-                        isLoading = false,
-                        timeLeft = 60,
-                        questions = pool,
-                        currentIndex = 0,
-                        score = 0,
-                        streak = 0
-                    )
-                }
+                _uiState.value = BlitzUiState(
+                    phase = BlitzPhase.PLAYING,
+                    isLoading = false,
+                    timeLeft = 60,
+                    questions = pool,
+                    currentIndex = 0,
+                    score = 0,
+                    streak = 0,
+                    bestStreak = 0
+                )
 
                 timerJob?.cancel()
                 timerJob = viewModelScope.launch {
                     while (_uiState.value.timeLeft > 0 && _uiState.value.phase == BlitzPhase.PLAYING) {
                         delay(1000L)
                         _uiState.update { state ->
-                            val nextTime = (state.timeLeft - 1).coerceAtLeast(0)
-                            state.copy(timeLeft = nextTime)
+                            if (state.phase != BlitzPhase.PLAYING) state
+                            else state.copy(timeLeft = (state.timeLeft - 1).coerceAtLeast(0))
                         }
                     }
                     if (_uiState.value.phase == BlitzPhase.PLAYING) {
@@ -91,34 +94,73 @@ class BlitzViewModel(
         val question = state.questions.getOrNull(state.currentIndex) ?: return
 
         val isCorrect = option == question.correctAnswer
-        val nextIndex = (state.currentIndex + 1) % state.questions.size
-        val reshuffled = if (nextIndex == 0) state.questions.shuffled() else state.questions
+        val nextRawIndex = state.currentIndex + 1
+        val wrapped = nextRawIndex >= state.questions.size
+        val nextIndex = if (wrapped) 0 else nextRawIndex
+        val nextQuestions = if (wrapped) {
+            val shuffled = state.questions.shuffled()
+            if (shuffled.size > 1 && shuffled.first().id == question.id) {
+                shuffled.drop(1) + shuffled.first()
+            } else {
+                shuffled
+            }
+        } else {
+            state.questions
+        }
+        val nextStreak = if (isCorrect) state.streak + 1 else 0
+        val nextBestStreak = maxOf(state.bestStreak, nextStreak)
 
         _uiState.update {
             it.copy(
                 score = if (isCorrect) it.score + 1 else it.score,
-                streak = if (isCorrect) it.streak + 1 else 0,
+                streak = nextStreak,
+                bestStreak = nextBestStreak,
                 lastAnswerCorrect = isCorrect,
                 currentIndex = nextIndex,
-                questions = reshuffled
+                questions = nextQuestions
             )
+        }
+
+        if (!isCorrect) {
+            viewModelScope.launch {
+                runCatching { repository.recordMistake(question.id) }
+            }
         }
     }
 
-    private suspend fun finishBlitz(fallbackXp: Int, onXpUpdated: (Int) -> Unit) {
+    private fun finishBlitz(fallbackXp: Int, onXpUpdated: (Int) -> Unit) {
+        if (_uiState.value.phase != BlitzPhase.PLAYING) return
         val earned = _uiState.value.score * 15
         _uiState.update {
-            it.copy(phase = BlitzPhase.FINISHED, earnedXp = earned)
+            it.copy(
+                phase = BlitzPhase.FINISHED,
+                earnedXp = earned,
+                isSavingResult = earned > 0,
+                errorMessage = null
+            )
         }
         if (earned > 0) {
-            try {
-                val actualXp = repository.getProfile()?.xp ?: fallbackXp
-                val updated = repository.addBonusXp(earned, actualXp)
-                onXpUpdated(updated)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                _uiState.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Ошибка сохранения XP")
+            viewModelScope.launch {
+                try {
+                    val actualXp = repository.getProfile()?.xp ?: fallbackXp
+                    val updated = repository.addBonusXp(earned, actualXp)
+                    _uiState.update { state ->
+                        if (state.phase == BlitzPhase.FINISHED) state.copy(isSavingResult = false)
+                        else state
+                    }
+                    onXpUpdated(updated)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    _uiState.update { state ->
+                        if (state.phase == BlitzPhase.FINISHED) {
+                            state.copy(
+                                isSavingResult = false,
+                                errorMessage = e.localizedMessage ?: "Ошибка сохранения XP"
+                            )
+                        } else {
+                            state
+                        }
+                    }
                 }
             }
         }

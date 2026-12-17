@@ -8,15 +8,36 @@ import com.steppebyte.codepulse.data.model.UserProgress
 import com.steppebyte.codepulse.data.remote.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
+import io.github.jan.supabase.storage.storage
+import io.ktor.http.ContentType
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-private data class ProgressPayload(
+private data class CompleteLessonRpcParams(
+    @SerialName("p_lesson_id") val lessonId: String,
+    @SerialName("p_score") val score: Int
+)
+
+@Serializable
+private data class AddBlitzXpRpcParams(
+    @SerialName("p_bonus_xp") val bonusXp: Int
+)
+
+@Serializable
+private data class MistakeRow(
     @SerialName("user_id") val userId: String,
-    @SerialName("lesson_id") val lessonId: String,
-    val score: Int
+    @SerialName("question_id") val questionId: String
+)
+
+@Serializable
+data class RpcRewardResult(
+    val xp: Int,
+    @SerialName("earned_xp") val earnedXp: Int,
+    @SerialName("streak_days") val streakDays: Int
 )
 
 class LearningRepository {
@@ -68,33 +89,28 @@ class LearningRepository {
             .decodeList<Question>()
     }
 
+    suspend fun completeLessonWithResult(
+        lesson: Lesson,
+        score: Int
+    ): RpcRewardResult {
+        currentUserId() ?: throw IllegalStateException("Пользователь не авторизован")
+        return client.postgrest.rpc(
+            function = "complete_lesson_secure",
+            parameters = CompleteLessonRpcParams(
+                lessonId = lesson.id,
+                score = score
+            )
+        ).decodeAs<RpcRewardResult>()
+    }
+
     suspend fun completeLesson(
         lesson: Lesson,
         score: Int,
         alreadyCompleted: Boolean,
         currentXp: Int
     ): Int {
-        val userId = currentUserId() ?: return currentXp
-        client.from("user_progress").upsert(
-            ProgressPayload(
-                userId = userId,
-                lessonId = lesson.id,
-                score = score
-            )
-        ) {
-            onConflict = "user_id,lesson_id"
-        }
-
-        val earnedXp = if (alreadyCompleted) 10 else lesson.xpReward
-        val updatedXp = currentXp + earnedXp
-
-        client.from("profiles").update({
-            set("xp", updatedXp)
-        }) {
-            filter { eq("id", userId) }
-        }
-
-        return updatedXp
+        currentUserId() ?: return currentXp
+        return completeLessonWithResult(lesson, score).xp
     }
 
     suspend fun getAllQuestions(): List<Question> {
@@ -113,14 +129,61 @@ class LearningRepository {
     }
 
     suspend fun addBonusXp(bonusXp: Int, currentXp: Int): Int {
-        val userId = currentUserId() ?: return currentXp
-        val updatedXp = currentXp + bonusXp
+        currentUserId() ?: return currentXp
+        val result = client.postgrest.rpc(
+            function = "add_blitz_xp_secure",
+            parameters = AddBlitzXpRpcParams(bonusXp = bonusXp)
+        ).decodeAs<RpcRewardResult>()
+        return result.xp
+    }
+
+    suspend fun uploadAvatar(jpegBytes: ByteArray): String {
+        val userId = currentUserId() ?: throw IllegalStateException("Пользователь не авторизован")
+        val path = "$userId/avatar.jpg"
+        val bucket = client.storage.from("avatars")
+        bucket.upload(path = path, data = jpegBytes) {
+            upsert = true
+            contentType = ContentType.Image.JPEG
+        }
+        val publicUrl = "${bucket.publicUrl(path)}?v=${System.currentTimeMillis()}"
         client.from("profiles").update({
-            set("xp", updatedXp)
+            set("avatar_url", publicUrl)
         }) {
             filter { eq("id", userId) }
         }
-        return updatedXp
+        return publicUrl
     }
 
+    suspend fun getMistakeQuestionIds(): Set<String> {
+        val userId = currentUserId() ?: return emptySet()
+        return client.from("user_mistakes")
+            .select {
+                filter { eq("user_id", userId) }
+            }
+            .decodeList<MistakeRow>()
+            .map { it.questionId }
+            .toSet()
+    }
+
+    suspend fun recordMistake(questionId: String) {
+        val userId = currentUserId() ?: return
+        client.from("user_mistakes").upsert(
+            MistakeRow(
+                userId = userId,
+                questionId = questionId
+            )
+        ) {
+            onConflict = "user_id,question_id"
+        }
+    }
+
+    suspend fun removeMistake(questionId: String) {
+        val userId = currentUserId() ?: return
+        client.from("user_mistakes").delete {
+            filter {
+                eq("user_id", userId)
+                eq("question_id", questionId)
+            }
+        }
+    }
 }

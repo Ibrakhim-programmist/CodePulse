@@ -30,6 +30,12 @@ data class LearningUiState(
     val correctCount: Int = 0,
     val isLessonFinished: Boolean = false,
     val lastEarnedXp: Int = 0,
+    val mistakeQuestionIds: Set<String> = emptySet(),
+    val mistakeQuestions: List<Question> = emptyList(),
+    val isMistakeReview: Boolean = false,
+    val fixedMistakesCount: Int = 0,
+    val isUploadingAvatar: Boolean = false,
+    val avatarError: String? = null,
     val errorMessage: String? = null
 )
 
@@ -54,6 +60,13 @@ class LearningViewModel(
                 val lessons = repository.getLessons()
                 val completed = repository.getCompletedLessonIds()
                 val currentTrack = _uiState.value.selectedTrackId ?: tracks.firstOrNull()?.id
+                val mistakeIds = runCatching { repository.getMistakeQuestionIds() }.getOrDefault(emptySet())
+                val mistakeQuestions = if (mistakeIds.isNotEmpty()) {
+                    runCatching { repository.getAllQuestions().filter { it.id in mistakeIds } }
+                        .getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
 
                 _uiState.update {
                     it.copy(
@@ -62,7 +75,9 @@ class LearningViewModel(
                         tracks = tracks,
                         lessons = lessons,
                         completedLessonIds = completed,
-                        selectedTrackId = currentTrack
+                        selectedTrackId = currentTrack,
+                        mistakeQuestionIds = mistakeIds,
+                        mistakeQuestions = mistakeQuestions
                     )
                 }
             } catch (e: Exception) {
@@ -90,6 +105,8 @@ class LearningViewModel(
                         isLoading = false,
                         activeLesson = lesson,
                         isTheoryPhase = true,
+                        isMistakeReview = false,
+                        fixedMistakesCount = 0,
                         questions = questions,
                         currentQuestionIndex = 0,
                         selectedOption = null,
@@ -107,6 +124,36 @@ class LearningViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun startMistakeReview() {
+        val mistakes = _uiState.value.mistakeQuestions
+        if (mistakes.isEmpty()) return
+
+        val reviewLesson = Lesson(
+            id = "mistake_review",
+            trackId = "review",
+            title = "Работа над ошибками",
+            theoryMarkdown = "",
+            xpReward = 0,
+            orderIndex = 0
+        )
+
+        _uiState.update {
+            it.copy(
+                activeLesson = reviewLesson,
+                isTheoryPhase = false,
+                isMistakeReview = true,
+                fixedMistakesCount = 0,
+                questions = mistakes.shuffled(),
+                currentQuestionIndex = 0,
+                selectedOption = null,
+                isAnswerChecked = false,
+                correctCount = 0,
+                isLessonFinished = false,
+                lastEarnedXp = 0
+            )
         }
     }
 
@@ -130,11 +177,49 @@ class LearningViewModel(
         val chosen = state.selectedOption ?: return
         val isCorrect = chosen == question.correctAnswer
 
-        _uiState.update {
-            it.copy(
-                isAnswerChecked = true,
-                correctCount = if (isCorrect) it.correctCount + 1 else it.correctCount
-            )
+        if (!isCorrect) {
+            val updatedIds = state.mistakeQuestionIds + question.id
+            val updatedQuestions = if (state.mistakeQuestions.any { it.id == question.id }) {
+                state.mistakeQuestions
+            } else {
+                state.mistakeQuestions + question
+            }
+            _uiState.update {
+                it.copy(
+                    isAnswerChecked = true,
+                    mistakeQuestionIds = updatedIds,
+                    mistakeQuestions = updatedQuestions
+                )
+            }
+            viewModelScope.launch {
+                runCatching { repository.recordMistake(question.id) }
+            }
+        } else {
+            val wasMistake = question.id in state.mistakeQuestionIds
+            val updatedIds = if (wasMistake) state.mistakeQuestionIds - question.id else state.mistakeQuestionIds
+            val updatedQuestions = if (wasMistake) {
+                state.mistakeQuestions.filterNot { it.id == question.id }
+            } else {
+                state.mistakeQuestions
+            }
+            _uiState.update {
+                it.copy(
+                    isAnswerChecked = true,
+                    correctCount = it.correctCount + 1,
+                    fixedMistakesCount = if (state.isMistakeReview && wasMistake) {
+                        it.fixedMistakesCount + 1
+                    } else {
+                        it.fixedMistakesCount
+                    },
+                    mistakeQuestionIds = updatedIds,
+                    mistakeQuestions = updatedQuestions
+                )
+            }
+            if (wasMistake) {
+                viewModelScope.launch {
+                    runCatching { repository.removeMistake(question.id) }
+                }
+            }
         }
     }
 
@@ -157,31 +242,43 @@ class LearningViewModel(
     private fun finishLesson() {
         val state = _uiState.value
         val lesson = state.activeLesson ?: return
-        val currentXp = state.profile?.xp ?: 0
+
+        if (state.isMistakeReview) {
+            _uiState.update {
+                it.copy(
+                    isLessonFinished = true,
+                    lastEarnedXp = 0
+                )
+            }
+            return
+        }
+
         val alreadyCompleted = lesson.id in state.completedLessonIds
-        val earned = if (alreadyCompleted) 10 else lesson.xpReward
+        val fallbackEarned = if (alreadyCompleted) 10 else lesson.xpReward
 
         viewModelScope.launch {
             try {
-                val updatedXp = repository.completeLesson(
+                val result = repository.completeLessonWithResult(
                     lesson = lesson,
-                    score = state.correctCount,
-                    alreadyCompleted = alreadyCompleted,
-                    currentXp = currentXp
+                    score = state.correctCount
                 )
                 _uiState.update {
                     it.copy(
                         isLessonFinished = true,
-                        lastEarnedXp = earned,
+                        lastEarnedXp = result.earnedXp,
                         completedLessonIds = it.completedLessonIds + lesson.id,
-                        profile = it.profile?.copy(xp = updatedXp)
+                        profile = it.profile?.copy(
+                            xp = result.xp,
+                            streakDays = result.streakDays
+                        )
                     )
                 }
+                loadLeaderboard()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isLessonFinished = true,
-                        lastEarnedXp = earned,
+                        lastEarnedXp = fallbackEarned,
                         errorMessage = e.localizedMessage
                     )
                 }
@@ -194,9 +291,38 @@ class LearningViewModel(
             it.copy(
                 activeLesson = null,
                 questions = emptyList(),
-                isLessonFinished = false
+                isLessonFinished = false,
+                isMistakeReview = false,
+                fixedMistakesCount = 0
             )
         }
+    }
+
+    fun uploadAvatar(jpegBytes: ByteArray) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUploadingAvatar = true, avatarError = null) }
+            try {
+                val avatarUrl = repository.uploadAvatar(jpegBytes)
+                _uiState.update {
+                    it.copy(
+                        isUploadingAvatar = false,
+                        profile = it.profile?.copy(avatarUrl = avatarUrl)
+                    )
+                }
+                loadLeaderboard()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUploadingAvatar = false,
+                        avatarError = e.localizedMessage ?: "Не удалось загрузить фото"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAvatarError() {
+        _uiState.update { it.copy(avatarError = null) }
     }
 
     fun loadLeaderboard() {
@@ -215,5 +341,4 @@ class LearningViewModel(
         }
         loadLeaderboard()
     }
-
 }
